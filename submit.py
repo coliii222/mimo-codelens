@@ -28,7 +28,22 @@ MIMO_MODEL = _mimo.get("XIAOMI_MODEL", "mimo-v2-omni")
 # Load email from credentials
 EMAIL_ENV = os.path.expanduser("~/.agent/credentials/email.env")
 _email = load_env(EMAIL_ENV)
-EMAIL = _email.get("EMAIL_ADDRESS", "")
+
+# Support EMAIL_INDEX env var to select email (0, 1, 2...)
+EMAIL_INDEX = int(os.environ.get("EMAIL_INDEX", "0"))
+_email_lines = []
+with open(EMAIL_ENV) as f:
+    for line in f:
+        line = line.strip()
+        if line.startswith("EMAIL_ADDRESS="):
+            _email_lines.append(line.split("=", 1)[1])
+
+if _email_lines and EMAIL_INDEX < len(_email_lines):
+    EMAIL = _email_lines[EMAIL_INDEX]
+else:
+    EMAIL = _email.get("EMAIL_ADDRESS", "")
+
+print(f"[*] Using email index: {EMAIL_INDEX}")
 
 PROOF_URL = "https://coliii222.github.io/mimo-codelens/"  # Will be updated after deploy
 DESC_FILE = os.path.expanduser("~/mimo-100t-submission/description_zh.txt")
@@ -44,6 +59,81 @@ SCREENSHOT_FILES = [
     os.path.expanduser("~/mimo-100t-submission/screenshot_bottom.png"),
 ]
 
+
+# ─── Multi-OS Fingerprint Profiles ───
+OS_PROFILES = {
+    "windows": {
+        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "platform": "Win32",
+        "viewport": {"width": 1920, "height": 1080},
+        "locale": "zh-CN",
+        "timezone": "Asia/Shanghai",
+        "plugins": [1,2,3,4,5],
+        "languages": ["zh-CN","zh","en"],
+        "hardwareConcurrency": 8,
+        "deviceMemory": 8,
+    },
+    "macos": {
+        "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "platform": "MacIntel",
+        "viewport": {"width": 1440, "height": 900},
+        "locale": "zh-CN",
+        "timezone": "Asia/Shanghai",
+        "plugins": [1,2,3],
+        "languages": ["zh-CN","zh","en-US","en"],
+        "hardwareConcurrency": 10,
+        "deviceMemory": 16,
+    },
+    "linux": {
+        "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "platform": "Linux x86_64",
+        "viewport": {"width": 1920, "height": 1080},
+        "locale": "zh-CN",
+        "timezone": "Asia/Shanghai",
+        "plugins": [1,2],
+        "languages": ["zh-CN","zh","en-US","en"],
+        "hardwareConcurrency": 12,
+        "deviceMemory": 16,
+    },
+    "ios": {
+        "user_agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+        "platform": "iPhone",
+        "viewport": {"width": 390, "height": 844},
+        "locale": "zh-CN",
+        "timezone": "Asia/Shanghai",
+        "plugins": [],
+        "languages": ["zh-CN","zh","en-us"],
+        "hardwareConcurrency": 6,
+        "deviceMemory": 4,
+        "is_mobile": True,
+    },
+    "android": {
+        "user_agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+        "platform": "Linux armv8l",
+        "viewport": {"width": 412, "height": 915},
+        "locale": "zh-CN",
+        "timezone": "Asia/Shanghai",
+        "plugins": [],
+        "languages": ["zh-CN","zh","en-US","en"],
+        "hardwareConcurrency": 8,
+        "deviceMemory": 12,
+        "is_mobile": True,
+    },
+}
+
+# Select OS profile via env var (default: random rotation)
+import random
+OS_KEYS = list(OS_PROFILES.keys())
+OS_SELECT = os.environ.get("OS_PROFILE", "").lower()
+if OS_SELECT and OS_SELECT in OS_PROFILES:
+    ACTIVE_OS = OS_SELECT
+elif os.environ.get("OS_RANDOM", "").lower() in ("1", "true", "yes"):
+    ACTIVE_OS = random.choice(OS_KEYS)
+else:
+    ACTIVE_OS = "macos"  # Default: macOS (less flagged than Windows)
+
+FINGERPRINT = OS_PROFILES[ACTIVE_OS]
+print(f"[*] OS Profile: {ACTIVE_OS} | UA: {FINGERPRINT['user_agent'][:60]}...")
 
 # ─── Image Resize ───
 def resize_b64_png(png_bytes: bytes, max_dim: int = 400):
@@ -147,28 +237,80 @@ async def main():
     
     async with async_playwright() as p:
         browser = await p.chromium.connect_over_cdp(CDP_URL)
-
-        # Use default context or create new one
+        
+        # Determine if mobile
+        is_mobile = FINGERPRINT.get("is_mobile", False)
+        device_scale_factor = 2.0 if is_mobile else 1.0
+        
+        # Use default context or create new one with fingerprint
         if browser.contexts:
             context = browser.contexts[0]
-            page = await context.new_page()
+            page = await context.new_page(
+                user_agent=FINGERPRINT["user_agent"],
+                viewport=FINGERPRINT["viewport"],
+                locale=FINGERPRINT["locale"],
+                timezone_id=FINGERPRINT["timezone"],
+                is_mobile=is_mobile,
+                device_scale_factor=device_scale_factor,
+            )
         else:
             context = await browser.new_context(
-                viewport={"width": 1366, "height": 768},
-                locale="zh-CN",
-                timezone_id="Asia/Shanghai",
+                viewport=FINGERPRINT["viewport"],
+                locale=FINGERPRINT["locale"],
+                timezone_id=FINGERPRINT["timezone"],
+                user_agent=FINGERPRINT["user_agent"],
+                is_mobile=is_mobile,
+                device_scale_factor=device_scale_factor,
             )
             page = await context.new_page()
 
-        # Stealth scripts
-        await page.add_init_script("""
-            Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-            window.chrome = { runtime: {}, csi: function(){}, loadTimes: function(){} };
-            Object.defineProperty(navigator, 'plugins', {get: () => [1,2,3,4,5]});
-            Object.defineProperty(navigator, 'languages', {get: () => ['zh-CN','zh','en']});
+        # Set user agent override via CDP
+        try:
+            cdp_session = await context.new_cdp_session(page)
+            await cdp_session.send("Network.setUserAgentOverride", {
+                "userAgent": FINGERPRINT["user_agent"],
+                "platform": FINGERPRINT["platform"],
+                "acceptLanguage": ",".join(FINGERPRINT["languages"]),
+            })
+        except: pass
+
+        # Stealth scripts (matched to fingerprint)
+        plugins_str = json.dumps(FINGERPRINT["plugins"])
+        langs_str = json.dumps(FINGERPRINT["languages"])
+        hw_conc = FINGERPRINT["hardwareConcurrency"]
+        dev_mem = FINGERPRINT["deviceMemory"]
+        
+        await page.add_init_script(f"""
+            // Override userAgentData
+            Object.defineProperty(navigator, 'userAgentData', {{
+                get: () => ({{
+                    platform: '{FINGERPRINT["platform"]}',
+                    brands: [
+                        {{brand: 'Google Chrome', version: '131'}},
+                        {{brand: 'Chromium', version: '131'}},
+                        {{brand: 'Not_A Brand', version: '24'}}
+                    ],
+                    mobile: {str(is_mobile).lower()},
+                    getHighEntropyValues: async (hints) => ({{
+                        platform: '{FINGERPRINT["platform"]}',
+                        platformVersion: '15.0.0',
+                        uaFullVersion: '131.0.0.0',
+                    }})
+                }})
+            }});
+            
+            Object.defineProperty(navigator, 'webdriver', {{get: () => undefined}});
+            Object.defineProperty(navigator, 'platform', {{get: () => '{FINGERPRINT["platform"]}'}});
+            Object.defineProperty(navigator, 'plugins', {{get: () => {plugins_str}}});
+            Object.defineProperty(navigator, 'languages', {{get: () => {langs_str}}});
+            Object.defineProperty(navigator, 'hardwareConcurrency', {{get: () => {hw_conc}}});
+            Object.defineProperty(navigator, 'deviceMemory', {{get: () => {dev_mem}}});
+            
+            window.chrome = {{ runtime: {{}}, csi: function(){{}}, loadTimes: function(){{}} }};
+            
             const oq = window.navigator.permissions.query;
             window.navigator.permissions.query = (p) => (
-                p.name === 'notifications' ? Promise.resolve({state: Notification.permission}) : oq(p)
+                p.name === 'notifications' ? Promise.resolve({{state: Notification.permission}}) : oq(p)
             );
         """)
 
