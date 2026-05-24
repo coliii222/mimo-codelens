@@ -30,11 +30,19 @@ EMAIL_ENV = os.path.expanduser("~/.agent/credentials/email.env")
 _email = load_env(EMAIL_ENV)
 EMAIL = _email.get("EMAIL_ADDRESS", "")
 
-PROOF_URL = "https://mimo-codelens.vercel.app"  # Will be updated after deploy
+PROOF_URL = "https://coliii222.github.io/mimo-codelens/"  # Will be updated after deploy
 DESC_FILE = os.path.expanduser("~/mimo-100t-submission/description_zh.txt")
 
 TOOLS_SELECT = ["Claude Code", "Hermes Agent", "Cursor"]
 MODELS_SELECT = ["Claude 系列", "MiMo 系列"]
+
+# Screenshot files for upload (project screenshots)
+SCREENSHOT_FILES = [
+    os.path.expanduser("~/mimo-100t-submission/screenshot_hero.png"),
+    os.path.expanduser("~/mimo-100t-submission/screenshot_agents.png"),
+    os.path.expanduser("~/mimo-100t-submission/screenshot_pipeline.png"),
+    os.path.expanduser("~/mimo-100t-submission/screenshot_bottom.png"),
+]
 
 
 # ─── Image Resize ───
@@ -58,10 +66,10 @@ async def mimo_solve(img_b64: str, mime: str, prompt: str) -> str:
             {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{img_b64}"}}
         ]}],
-        "max_tokens": 3000,
+        "max_tokens": 6000,
         "temperature": 0.1,
     }
-    async with httpx.AsyncClient(timeout=30) as client:
+    async with httpx.AsyncClient(timeout=60) as client:
         t0 = time.time()
         try:
             r = await client.post(MIMO_API_URL, json=body, headers={
@@ -139,14 +147,18 @@ async def main():
     
     async with async_playwright() as p:
         browser = await p.chromium.connect_over_cdp(CDP_URL)
-        
-        # Create new context with stealth settings
-        context = await browser.new_context(
-            viewport={"width": 1366, "height": 768},
-            locale="zh-CN",
-            timezone_id="Asia/Shanghai",
-        )
-        page = await context.new_page()
+
+        # Use default context or create new one
+        if browser.contexts:
+            context = browser.contexts[0]
+            page = await context.new_page()
+        else:
+            context = await browser.new_context(
+                viewport={"width": 1366, "height": 768},
+                locale="zh-CN",
+                timezone_id="Asia/Shanghai",
+            )
+            page = await context.new_page()
 
         # Stealth scripts
         await page.add_init_script("""
@@ -210,6 +222,38 @@ async def main():
 
         await asyncio.sleep(1)
 
+        # Upload screenshots
+        print("[fill] Uploading screenshots...")
+        file_inputs = await page.locator("input[type='file']").all()
+        print(f"  Found {len(file_inputs)} file input(s)")
+        
+        for i, screenshot_path in enumerate(SCREENSHOT_FILES[:4]):  # Max 4 screenshots
+            if not os.path.exists(screenshot_path):
+                print(f"  [{i+1}] Skip - file not found: {screenshot_path}")
+                continue
+            
+            # Try each file input until one works
+            uploaded = False
+            for input_idx, file_input in enumerate(file_inputs):
+                try:
+                    # Check if input accepts images
+                    accept = await file_input.get_attribute("accept") or ""
+                    if "image" not in accept and accept != "":
+                        continue
+                    
+                    await file_input.set_input_files(screenshot_path)
+                    print(f"  [{i+1}] Uploaded: {os.path.basename(screenshot_path)}")
+                    uploaded = True
+                    await asyncio.sleep(1)
+                    break
+                except Exception as e:
+                    print(f"  [{i+1}] input#{input_idx} err: {e}")
+            
+            if not uploaded:
+                print(f"  [{i+1}] Warning: Could not upload {os.path.basename(screenshot_path)}")
+
+        await asyncio.sleep(1)
+
         # Submit
         print("[submit] Clicking submit...")
         submit_btn = page.locator("button:has-text('提交')")
@@ -223,7 +267,7 @@ async def main():
         await asyncio.sleep(4)
 
         # ═══ CAPTCHA SOLVER LOOP ═══
-        max_rounds = 30
+        max_rounds = 50
         total_timeout = 540
         start_time = time.time()
 
